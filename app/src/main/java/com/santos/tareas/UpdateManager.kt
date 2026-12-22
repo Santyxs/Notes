@@ -1,11 +1,7 @@
 package com.santos.tareas
 
-import android.app.DownloadManager
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.os.Environment
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -17,7 +13,7 @@ import java.net.URL
 /**
  * Comprueba si hay una nueva versión publicada como GitHub Release en el
  * repositorio del proyecto y, si la hay, descarga el APK directamente
- * (sin pasar por el navegador) usando DownloadManager, y ofrece instalarlo.
+ * (sin pasar por el navegador) desde la propia app, y abre el instalador.
  *
  * Cada push a `main` genera automáticamente (vía GitHub Actions) un Release
  * público con tag "v<versionCode>" y el APK adjunto como asset.
@@ -29,9 +25,6 @@ object UpdateManager {
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
-    private const val PREFS_NAME = "update_manager_prefs"
-    private const val KEY_DOWNLOAD_ID = "pending_download_id"
-    private const val KEY_DOWNLOAD_URL = "pending_download_url"
 
     data class UpdateInfo(
         val versionCode: Int,
@@ -109,57 +102,59 @@ object UpdateManager {
         }
     }
 
-    /** Lanza la descarga directa del APK con el DownloadManager del sistema. */
-    fun downloadUpdate(context: Context, info: UpdateInfo) {
-        val request = DownloadManager.Request(Uri.parse(info.downloadUrl))
-            .setTitle(context.getString(R.string.app_name))
-            .setDescription(context.getString(R.string.actualizacion_descargando, info.tagName))
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalFilesDir(
-                context,
-                Environment.DIRECTORY_DOWNLOADS + "/updates",
-                "notas-${info.tagName}.apk"
-            )
-            .setMimeType("application/vnd.android.package-archive")
+    /**
+     * Descarga el APK desde la propia app informando del progreso (0-100).
+     * Debe llamarse en un hilo de fondo.
+     */
+    fun downloadUpdate(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File? {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = URL(info.downloadUrl).openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects = true
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 15_000
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
 
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val downloadId = downloadManager.enqueue(request)
+            val totalSize = connection.contentLength
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val outFile = File(dir, "update.apk")
 
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
-            .putLong(KEY_DOWNLOAD_ID, downloadId)
-            .putString(KEY_DOWNLOAD_URL, info.downloadUrl)
-            .apply()
+            connection.inputStream.use { input ->
+                outFile.outputStream().use { output ->
+                    val buffer = ByteArray(8 * 1024)
+                    var totalRead = 0L
+                    var lastProgress = -1
+                    while (true) {
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead == -1) break
+                        output.write(buffer, 0, bytesRead)
+                        totalRead += bytesRead
+                        if (totalSize > 0) {
+                            val progress = (totalRead * 100 / totalSize).toInt()
+                            if (progress != lastProgress) {
+                                lastProgress = progress
+                                onProgress(progress)
+                            }
+                        }
+                    }
+                }
+            }
+            outFile
+        } catch (e: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
     }
 
-    private fun installApk(context: Context, downloadId: Long) {
-        val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val uri = downloadManager.getUriForDownloadedFile(downloadId) ?: return
-
-        // getUriForDownloadedFile ya devuelve un content:// Uri válido para
-        // destinos en el almacenamiento específico de la app en API 24+,
-        // así que se puede usar directamente sin FileProvider adicional.
+    /** Abre el instalador del sistema para el APK ya descargado. */
+    fun installApk(context: Context, file: File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(installIntent)
-    }
-
-    /** Recibe el evento de descarga completada y lanza la instalación. */
-    class DownloadCompleteReceiver : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
-
-            val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-            if (completedId == -1L) return
-
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val pendingId = prefs.getLong(KEY_DOWNLOAD_ID, -1L)
-            if (completedId != pendingId) return
-
-            prefs.edit().remove(KEY_DOWNLOAD_ID).remove(KEY_DOWNLOAD_URL).apply()
-            installApk(context, completedId)
-        }
     }
 }

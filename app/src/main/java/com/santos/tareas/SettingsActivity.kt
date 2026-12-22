@@ -50,13 +50,34 @@ class SettingsActivity : AppCompatActivity() {
 
         binding.checkUpdateRow.setOnClickListener { checkForUpdate() }
         binding.downloadUpdateButton.setOnClickListener {
-            pendingUpdate?.let { info ->
-                UpdateManager.downloadUpdate(this, info)
-                binding.downloadUpdateButton.visibility = android.view.View.GONE
-                binding.checkUpdateText.text = getString(R.string.buscar_actualizacion)
-                Toast.makeText(this, R.string.actualizacion_descarga_iniciada, Toast.LENGTH_SHORT).show()
-            }
+            pendingUpdate?.let { downloadAndInstall(it) }
         }
+    }
+
+    private fun downloadAndInstall(info: UpdateManager.UpdateInfo) {
+        binding.checkUpdateRow.isEnabled = false
+        binding.downloadUpdateButton.isEnabled = false
+        binding.downloadUpdateButton.text = getString(R.string.actualizacion_progreso, 0)
+
+        Thread {
+            val file = UpdateManager.downloadUpdate(applicationContext, info) { progress ->
+                runOnUiThread {
+                    binding.downloadUpdateButton.text =
+                        getString(R.string.actualizacion_progreso, progress)
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                binding.checkUpdateRow.isEnabled = true
+                binding.downloadUpdateButton.isEnabled = true
+                binding.downloadUpdateButton.text = getString(R.string.actualizacion_descargar)
+                if (file != null) {
+                    UpdateManager.installApk(this, file)
+                } else {
+                    Toast.makeText(this, R.string.actualizacion_error_descarga, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun checkForUpdate() {
