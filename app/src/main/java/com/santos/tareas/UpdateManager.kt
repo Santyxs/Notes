@@ -62,7 +62,7 @@ object UpdateManager {
                     val asset = assets.getJSONObject(i)
                     val name = asset.optString("name", "")
                     if (name.endsWith(".apk")) {
-                        apkUrl = asset.optString("browser_download_url", null)
+                        apkUrl = asset.optString("browser_download_url").ifEmpty { null }
                         break
                     }
                 }
@@ -107,6 +107,8 @@ object UpdateManager {
      * Debe llamarse en un hilo de fondo.
      */
     fun downloadUpdate(context: Context, info: UpdateInfo, onProgress: (Int) -> Unit): File? {
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val outFile = File(dir, "update.apk")
         var connection: HttpURLConnection? = null
         return try {
             connection = URL(info.downloadUrl).openConnection() as HttpURLConnection
@@ -116,13 +118,11 @@ object UpdateManager {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
 
             val totalSize = connection.contentLength
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val outFile = File(dir, "update.apk")
+            var totalRead = 0L
 
             connection.inputStream.use { input ->
                 outFile.outputStream().use { output ->
                     val buffer = ByteArray(8 * 1024)
-                    var totalRead = 0L
                     var lastProgress = -1
                     while (true) {
                         val bytesRead = input.read(buffer)
@@ -139,8 +139,15 @@ object UpdateManager {
                     }
                 }
             }
-            outFile
+            // Una descarga cortada daría un APK corrupto: no se ofrece instalarlo.
+            if (totalSize > 0 && totalRead != totalSize.toLong()) {
+                outFile.delete()
+                null
+            } else {
+                outFile
+            }
         } catch (e: Exception) {
+            outFile.delete()
             null
         } finally {
             connection?.disconnect()
