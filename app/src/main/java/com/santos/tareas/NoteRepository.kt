@@ -156,6 +156,12 @@ object NoteRepository {
     /** Sustituye todos los datos por una lista importada (copia de seguridad). */
     fun replaceAll(context: Context, notes: List<Note>) {
         saveNotes(context, notes)
+        // Sin esto, lo que se cree después de importar podría repetir un id.
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val maxId = notes.maxOfOrNull { it.id } ?: 0L
+        if (maxId >= prefs.getLong(KEY_NEXT_ID, 1L)) {
+            prefs.edit().putLong(KEY_NEXT_ID, maxId + 1).apply()
+        }
     }
 
     fun emptyTrash(context: Context) {
@@ -171,6 +177,7 @@ object NoteRepository {
         if (idx >= 0) {
             notes[idx] = notes[idx].copy(pinned = pinned)
             saveNotes(context, notes)
+            WidgetUpdater.updateAll(context)
         }
     }
 
@@ -180,6 +187,7 @@ object NoteRepository {
         if (idx >= 0) {
             notes[idx] = notes[idx].copy(locked = locked)
             saveNotes(context, notes)
+            WidgetUpdater.updateAll(context)
         }
     }
 
@@ -189,6 +197,7 @@ object NoteRepository {
         if (idx >= 0) {
             notes[idx] = notes[idx].copy(color = color)
             saveNotes(context, notes)
+            WidgetUpdater.updateAll(context)
         }
     }
 

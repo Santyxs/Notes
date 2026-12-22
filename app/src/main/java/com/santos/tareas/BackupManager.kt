@@ -41,6 +41,8 @@ object BackupManager {
             o.put("done", task.done)
             o.put("deleted", task.deleted)
             o.put("createdAt", task.createdAt)
+            o.put("priority", task.priority)
+            o.put("reminderAt", task.reminderAt)
             tasksArray.put(o)
         }
         root.put("tasks", tasksArray)
@@ -84,13 +86,19 @@ object BackupManager {
                         title = o.optString("title", ""),
                         done = o.optBoolean("done", false),
                         deleted = o.optBoolean("deleted", false),
-                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        priority = o.optInt("priority", 0),
+                        reminderAt = o.optLong("reminderAt", 0L)
                     )
                 )
             }
 
             NoteRepository.replaceAll(context, notes)
+            // Los recordatorios antiguos se cancelan y se programan los importados.
+            TaskRepository.getAllIncludingDeleted(context)
+                .forEach { ReminderManager.cancel(context, it.id) }
             TaskRepository.replaceAll(context, tasks)
+            ReminderManager.rescheduleAll(context)
             WidgetUpdater.updateAll(context)
             true
         } catch (e: Exception) {

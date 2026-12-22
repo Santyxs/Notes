@@ -143,6 +143,9 @@ object TaskRepository {
         if (idx >= 0) {
             tasks[idx] = tasks[idx].copy(deleted = false)
             saveTasks(context, tasks)
+            if (!tasks[idx].done) {
+                ReminderManager.schedule(context, id, tasks[idx].reminderAt)
+            }
             WidgetUpdater.updateAll(context)
         }
     }
@@ -162,6 +165,12 @@ object TaskRepository {
     /** Sustituye todos los datos por una lista importada (copia de seguridad). */
     fun replaceAll(context: Context, tasks: List<Task>) {
         saveTasks(context, tasks)
+        // Sin esto, lo que se cree después de importar podría repetir un id.
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val maxId = tasks.maxOfOrNull { it.id } ?: 0L
+        if (maxId >= prefs.getLong(KEY_NEXT_ID, 1L)) {
+            prefs.edit().putLong(KEY_NEXT_ID, maxId + 1).apply()
+        }
     }
 
     fun emptyTrash(context: Context) {
