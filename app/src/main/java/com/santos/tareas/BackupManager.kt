@@ -3,13 +3,104 @@ package com.santos.tareas
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Exporta e importa todas las notas y tareas (incluidas las de la papelera)
- * como un único archivo JSON, para hacer copia de seguridad o pasar los
- * datos a otro dispositivo.
+ * como un ZIP (backup.json más los adjuntos), para hacer copia de seguridad o
+ * pasar los datos a otro dispositivo. También importa las copias JSON antiguas.
  */
 object BackupManager {
+
+    private const val JSON_ENTRY = "backup.json"
+    private const val FILES_PREFIX = "files/"
+    private val ATTACHMENT_DIRS = setOf("images", "drawings", "tables")
+
+    /** Escribe la copia completa en [target]. Llamar en un hilo de fondo. */
+    fun exportZip(context: Context, target: File) {
+        ZipOutputStream(target.outputStream().buffered()).use { zip ->
+            zip.putNextEntry(ZipEntry(JSON_ENTRY))
+            zip.write(exportJson(context).toByteArray())
+            zip.closeEntry()
+
+            val added = mutableSetOf<String>()
+            val paths = NoteRepository.getAllIncludingDeleted(context).flatMap { it.attachments }
+            for (path in paths) {
+                val attachment = File(path)
+                val dir = attachment.parentFile ?: continue
+                if (dir.name !in ATTACHMENT_DIRS) continue
+                // Incluye el archivo y sus datos asociados (mismo nombre, p. ej. .json).
+                val related = dir.listFiles()
+                    ?.filter { it.isFile && it.nameWithoutExtension == attachment.nameWithoutExtension }
+                    .orEmpty()
+                for (file in related) {
+                    val name = "$FILES_PREFIX${dir.name}/${file.name}"
+                    if (!added.add(name)) continue
+                    zip.putNextEntry(ZipEntry(name))
+                    file.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+        }
+    }
+
+    /** Importa una copia ZIP o JSON. Llamar en un hilo de fondo. */
+    fun importBackup(context: Context, input: InputStream): Boolean {
+        val staging = File(context.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
+        return try {
+            val stream = input.buffered()
+            stream.mark(2)
+            val isZip = stream.read() == 'P'.code && stream.read() == 'K'.code
+            stream.reset()
+            if (!isZip) return importJson(context, stream.bufferedReader().readText())
+
+            var json: String? = null
+            val extracted = mutableListOf<Pair<File, File>>()
+            ZipInputStream(stream).use { zip ->
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.name == JSON_ENTRY) {
+                        json = zip.readBytes().decodeToString()
+                        continue
+                    }
+                    // Solo se aceptan files/<carpeta conocida>/<nombre>, sin rutas raras.
+                    val parts = entry.name.split("/")
+                    if (parts.size != 3 || "${parts[0]}/" != FILES_PREFIX) continue
+                    val (_, dir, name) = parts
+                    if (dir !in ATTACHMENT_DIRS || name.isEmpty() || name.startsWith(".") || '\\' in name) continue
+                    val temp = File(staging, "${extracted.size}")
+                    temp.outputStream().use { zip.copyTo(it) }
+                    extracted.add(temp to File(File(context.filesDir, dir), name))
+                }
+            }
+            val data = json ?: return false
+            // Los archivos se colocan antes de importar; si el JSON falla, sobran pero no rompen nada.
+            for ((temp, target) in extracted) {
+                target.parentFile?.mkdirs()
+                if (!target.exists()) temp.copyTo(target)
+            }
+            importJson(context, data)
+        } catch (e: Exception) {
+            false
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    /** La ruta guardada puede venir de otro dispositivo o usuario: se rehace aquí. */
+    private fun localPath(context: Context, path: String): String {
+        val file = File(path)
+        val dir = file.parentFile?.name
+        return if (dir != null && dir in ATTACHMENT_DIRS) {
+            File(File(context.filesDir, dir), file.name).absolutePath
+        } else {
+            path
+        }
+    }
 
     fun exportJson(context: Context): String {
         val root = JSONObject()
@@ -70,7 +161,7 @@ object BackupManager {
                         color = if (o.isNull("color")) null else o.optString("color"),
                         fontFamily = if (o.isNull("fontFamily")) null else o.optString("fontFamily"),
                         attachments = (0 until o.optJSONArray("attachments")?.length().let { it ?: 0 })
-                            .map { idx -> o.getJSONArray("attachments").getString(idx) }
+                            .map { idx -> localPath(context, o.getJSONArray("attachments").getString(idx)) }
                             .toMutableList()
                     )
                 )

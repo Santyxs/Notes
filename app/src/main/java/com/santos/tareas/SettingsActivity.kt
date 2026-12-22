@@ -109,23 +109,29 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun exportBackup() {
-        try {
-            val json = BackupManager.exportJson(this)
-            val dir = File(cacheDir, "backups").apply { mkdirs() }
-            val file = File(dir, "notas_backup.json")
-            file.writeText(json)
-
-            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        Thread {
+            val file = try {
+                val dir = File(cacheDir, "backups").apply { mkdirs() }
+                File(dir, "notas_backup.zip").also { BackupManager.exportZip(applicationContext, it) }
+            } catch (e: Exception) {
+                null
             }
-            startActivity(Intent.createChooser(intent, getString(R.string.exportar_backup)))
-            Toast.makeText(this, R.string.backup_exportado, Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, R.string.backup_error, Toast.LENGTH_SHORT).show()
-        }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (file == null) {
+                    Toast.makeText(this, R.string.backup_error, Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, getString(R.string.exportar_backup)))
+                Toast.makeText(this, R.string.backup_exportado, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 
     private fun pickBackupFile() {
@@ -137,15 +143,18 @@ class SettingsActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_IMPORT_BACKUP || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        try {
-            val json = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            if (json != null && BackupManager.importJson(this, json)) {
-                Toast.makeText(this, R.string.backup_importado, Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, R.string.backup_error, Toast.LENGTH_SHORT).show()
+        // Fuera del hilo principal: con fotos la copia puede pesar bastante.
+        Thread {
+            val ok = try {
+                contentResolver.openInputStream(uri)
+                    ?.use { BackupManager.importBackup(applicationContext, it) } == true
+            } catch (e: Exception) {
+                false
             }
-        } catch (e: Exception) {
-            Toast.makeText(this, R.string.backup_error, Toast.LENGTH_SHORT).show()
-        }
+            runOnUiThread {
+                val message = if (ok) R.string.backup_importado else R.string.backup_error
+                Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+            }
+        }.start()
     }
 }
